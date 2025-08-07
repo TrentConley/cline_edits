@@ -1,0 +1,53 @@
+version: "3"
+
+services:
+    clickhouse:
+        image: clickhouse/clickhouse-server:22.6
+        container_name: cline-posthog-clickhouse
+        restart: unless-stopped
+        ulimits:
+            nofile:
+                soft: 262144
+                hard: 262144
+        volumes:
+            - clickhouse_data:/var/lib/clickhouse
+    db:
+        image: postgres:15-alpine
+        container_name: cline-posthog-db
+        restart: unless-stopped
+        environment:
+            POSTGRES_DB: posthog
+            POSTGRES_USER: posthog
+            POSTGRES_PASSWORD: posthog
+        volumes:
+            - posthog_db_data:/var/lib/postgresql/data
+
+    redis:
+        image: redis:6-alpine
+        container_name: cline-posthog-redis
+        restart: unless-stopped
+
+    posthog:
+        image: posthog/posthog:latest
+        container_name: cline-posthog
+        restart: unless-stopped
+        depends_on:
+            - db
+            - redis
+            - clickhouse
+        ports:
+            - "8000:8000"
+        environment:
+            DATABASE_URL: postgres://posthog:posthog@db:5432/posthog
+            SECRET_KEY: change-me-in-prod
+            SITE_URL: http://localhost:8000
+            # Disable heavy services for lite mode
+            CLICKHOUSE_ENABLED: "false"
+            REDIS_URL: redis://redis:6379/
+            CLICKHOUSE_HOST: clickhouse
+            CLICKHOUSE_PORT: 9000
+            CLICKHOUSE_SECURE: "false"
+            CLICKHOUSE_VERIFY: "false"
+volumes:
+    posthog_db_data:
+    clickhouse_data:

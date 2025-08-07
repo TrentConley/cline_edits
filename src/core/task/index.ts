@@ -40,7 +40,7 @@ import { ulid } from "ulid"
 import { HostProvider } from "@/hosts/host-provider"
 import { ClineErrorType } from "@/services/error/ClineError"
 import { errorService } from "@/services/posthog/PostHogClientProvider"
-import { parseAssistantMessageV2, parseAssistantMessageV3, ToolUseName } from "@core/assistant-message"
+import { parseAssistantMessageV2, parseAssistantMessageV3, ToolUseName, toolUseNames } from "@core/assistant-message"
 import {
 	checkIsAnthropicContextWindowError,
 	checkIsOpenRouterContextWindowError,
@@ -2333,6 +2333,9 @@ export class Task {
 			const stream = this.attemptApiRequest(previousApiReqIndex) // yields only if the first chunk is successful, otherwise will allow the user to retry the request (most likely due to rate limit error, which gets thrown on the first chunk)
 			let assistantMessage = ""
 			let reasoningMessage = ""
+			// Track if a tool tag started leaking into reasoning so we can aggregate reasoning into assistantMessage
+			let reasoningLeakCaptureStartIndex: number | null = null
+			let reasoningSyncedLength = 0
 			this.taskState.isStreaming = true
 			let didReceiveUsageChunk = false
 			try {
@@ -2356,6 +2359,41 @@ export class Task {
 							if (!this.taskState.abort) {
 								await this.say("reasoning", reasoningMessage, undefined, undefined, true)
 							}
+
+							// Improved minimal fix: aggregate reasoning into assistantMessage once any opening tool tag
+							// is detected in the cumulative reasoning stream. This handles token-by-token streaming
+							// where tags can span multiple chunks.
+							try {
+								if (reasoningLeakCaptureStartIndex === null) {
+									for (const name of toolUseNames) {
+										const idx = reasoningMessage.indexOf(`<${name}>`)
+										if (idx !== -1) {
+											reasoningLeakCaptureStartIndex = idx
+											reasoningSyncedLength = Math.max(reasoningSyncedLength, idx)
+											break
+										}
+									}
+								}
+
+								if (reasoningLeakCaptureStartIndex !== null) {
+									const newlyAdded = reasoningMessage.slice(reasoningSyncedLength)
+									if (newlyAdded) {
+										assistantMessage += newlyAdded
+										const prevLength = this.taskState.assistantMessageContent.length
+										const isNextGenModel = isNextGenModelFamily(this.api)
+										this.taskState.assistantMessageContent =
+											isNextGenModel && USE_EXPERIMENTAL_CLAUDE4_FEATURES
+												? parseAssistantMessageV3(assistantMessage)
+												: parseAssistantMessageV2(assistantMessage)
+
+										if (this.taskState.assistantMessageContent.length > prevLength) {
+											this.taskState.userMessageContentReady = false
+										}
+										this.presentAssistantMessage()
+										reasoningSyncedLength = reasoningMessage.length
+									}
+								}
+							} catch {}
 							break
 						case "text": {
 							if (reasoningMessage && assistantMessage.length === 0) {
